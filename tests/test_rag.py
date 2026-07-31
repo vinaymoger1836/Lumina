@@ -8,7 +8,10 @@ from __future__ import annotations
 from typing import Any
 
 import pytest
+from fastapi.testclient import TestClient
 
+import app.main as main_module
+from app.main import app as fastapi_app
 from app.rag import pipeline as pipeline_module
 from app.rag import retriever as retriever_module
 from app.rag.ingest import IngestionError, _splitter, _validate_pdf, _validate_url
@@ -327,6 +330,39 @@ def test_build_messages_includes_prior_turns() -> None:
     assert messages[1].content == "What is RAG?"
     assert messages[2].content == "Retrieval-augmented gen."
     assert "And its limits?" in messages[-1].content
+
+
+def test_ask_endpoint_forwards_scope_and_history(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def _answer(question: str, top_k: Any = None, sources: Any = None, history: Any = None):
+        seen.update(sources=sources, history=history)
+        return pipeline_module.Answer(text="ok", sources=[_chunk("ctx")])
+
+    monkeypatch.setattr(main_module, "answer_question", _answer)
+
+    resp = TestClient(fastapi_app).post(
+        "/ask",
+        json={
+            "question": "And its limits?",
+            "sources": ["a.pdf"],
+            "history": [{"role": "user", "content": "What is RAG?"}],
+        },
+    )
+
+    assert resp.status_code == 200
+    assert seen["sources"] == ["a.pdf"]
+    assert seen["history"][0].content == "What is RAG?"
+
+
+def test_ask_endpoint_rejects_bad_history_role() -> None:
+    resp = TestClient(fastapi_app).post(
+        "/ask",
+        json={"question": "q", "history": [{"role": "system", "content": "hi"}]},
+    )
+    assert resp.status_code == 422
 
 
 def test_build_messages_truncates_long_history(monkeypatch: pytest.MonkeyPatch) -> None:
