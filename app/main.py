@@ -7,6 +7,7 @@ directly, but this API powers programmatic use and the n8n webhooks in Phase 3.
 from __future__ import annotations
 
 import logging
+from typing import Literal
 
 from fastapi import FastAPI, File, HTTPException, UploadFile
 from pydantic import BaseModel, Field
@@ -15,7 +16,7 @@ from app.agent.graph import run_agent
 from app.config import ConfigError
 from app.logging_config import configure_logging
 from app.rag.ingest import IngestionError, ingest_pdf, ingest_url
-from app.rag.pipeline import answer_question
+from app.rag.pipeline import ChatTurn, answer_question
 from app.rag.vectorstore import delete_by_source, list_documents
 from app.workflows.n8n_webhooks import router as webhooks_router
 
@@ -41,11 +42,26 @@ class IngestResponse(BaseModel):
     chunks: int
 
 
+class ChatMessage(BaseModel):
+    """One prior conversation turn supplied by the caller."""
+
+    role: Literal["user", "assistant"]
+    content: str = Field(..., min_length=1)
+
+
 class AskRequest(BaseModel):
     """Request body for a question."""
 
     question: str = Field(..., min_length=1)
     top_k: int | None = Field(default=None, ge=1, le=20)
+    sources: list[str] | None = Field(
+        default=None,
+        description="Restrict retrieval to these document sources. Omit to search all.",
+    )
+    history: list[ChatMessage] | None = Field(
+        default=None,
+        description="Prior turns, so follow-up questions resolve against context.",
+    )
 
 
 class Source(BaseModel):
@@ -141,8 +157,11 @@ def ingest_url_endpoint(req: UrlIngestRequest) -> IngestResponse:
 @app.post("/ask", response_model=AskResponse)
 def ask_endpoint(req: AskRequest) -> AskResponse:
     """Answer a question grounded in the ingested documents."""
+    history = [ChatTurn(role=m.role, content=m.content) for m in req.history or []]
     try:
-        result = answer_question(req.question, top_k=req.top_k)
+        result = answer_question(
+            req.question, top_k=req.top_k, sources=req.sources, history=history
+        )
     except ConfigError as exc:
         raise HTTPException(status_code=503, detail=str(exc)) from exc
     except RuntimeError as exc:

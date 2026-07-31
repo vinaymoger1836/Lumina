@@ -1,0 +1,18 @@
+{
+  "cases": [
+    {
+      "question": "What problem does the paper set out to solve?",
+      "ground_truth": "It addresses the quadratic cost of recurrent sequence models by replacing recurrence with attention.",
+      "expected_sources": ["attention_is_all_you_need.pdf"]
+    },
+    {
+      "question": "What are the reported limitations of the approach?",
+      "expected_sources": ["attention_is_all_you_need.pdf"]
+    },
+    {
+      "question": "Who won the 2019 Nobel Prize in Literature?",
+      "ground_truth": "Not covered by the ingested documents — the assistant should say it does not know.",
+      "expected_sources": []
+    }
+  ]
+}

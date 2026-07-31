@@ -110,17 +110,54 @@ class _RecordingClient:
         return _FakeQueryResult(self._points)
 
 
-def test_search_forwards_min_relevance_score(monkeypatch: pytest.MonkeyPatch) -> None:
+def _patch_retriever(monkeypatch: pytest.MonkeyPatch) -> _RecordingClient:
+    """Point the retriever at a fake Qdrant client returning one hit."""
     client = _RecordingClient([_FakePoint({"text": "hit", "source": "a.pdf"}, 0.7)])
     monkeypatch.setattr(retriever_module, "get_client", lambda: client)
     monkeypatch.setattr(retriever_module, "ensure_collection", lambda: "c")
     monkeypatch.setattr(retriever_module, "embed_query", lambda q: [0.0])
+    return client
+
+
+def test_search_forwards_min_relevance_score(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _patch_retriever(monkeypatch)
 
     results = search("q")
 
     assert client.last_kwargs["score_threshold"] == retriever_module.settings.min_relevance_score
     assert len(results) == 1
     assert results[0].text == "hit"
+
+
+# --- Document scoping -------------------------------------------------------
+
+def test_search_without_sources_sends_no_filter(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _patch_retriever(monkeypatch)
+
+    search("q")
+
+    assert client.last_kwargs["query_filter"] is None
+
+
+@pytest.mark.parametrize("empty", [[], None, ["", "   "]])
+def test_search_ignores_empty_scope(
+    monkeypatch: pytest.MonkeyPatch, empty: list[str] | None
+) -> None:
+    client = _patch_retriever(monkeypatch)
+
+    search("q", sources=empty)
+
+    assert client.last_kwargs["query_filter"] is None
+
+
+def test_search_scopes_to_given_sources(monkeypatch: pytest.MonkeyPatch) -> None:
+    client = _patch_retriever(monkeypatch)
+
+    search("q", sources=["a.pdf", " b.pdf "])
+
+    condition = client.last_kwargs["query_filter"].must[0]
+    assert condition.key == "source"
+    assert condition.match.any == ["a.pdf", "b.pdf"]  # whitespace trimmed
 
 
 # --- Streaming answers ------------------------------------------------------
@@ -147,8 +184,12 @@ def _chunk(text: str) -> RetrievedChunk:
 def test_stream_answer_yields_tokens_with_sources(
     monkeypatch: pytest.MonkeyPatch,
 ) -> None:
-    monkeypatch.setattr(pipeline_module, "search", lambda q, top_k=None: [_chunk("ctx")])
-    monkeypatch.setattr(pipeline_module, "_llm", lambda: _StreamingLLM(["Hel", "lo"]))
+    monkeypatch.setattr(
+        pipeline_module, "search", lambda q, top_k=None, sources=None: [_chunk("ctx")]
+    )
+    monkeypatch.setattr(
+        pipeline_module, "_llm", lambda temperature=0.1: _StreamingLLM(["Hel", "lo"])
+    )
 
     sources, tokens = pipeline_module.stream_answer("q")
 
@@ -157,9 +198,148 @@ def test_stream_answer_yields_tokens_with_sources(
 
 
 def test_stream_answer_no_docs_returns_message(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(pipeline_module, "search", lambda q, top_k=None: [])
+    monkeypatch.setattr(pipeline_module, "search", lambda q, top_k=None, sources=None: [])
 
     sources, tokens = pipeline_module.stream_answer("q")
 
     assert sources == []
     assert "".join(tokens) == pipeline_module._NO_DOCS_MESSAGE
+
+
+def test_stream_answer_forwards_scope(monkeypatch: pytest.MonkeyPatch) -> None:
+    seen: dict[str, Any] = {}
+
+    def _search(q: str, top_k: int | None = None, sources: Any = None) -> list:
+        seen["sources"] = sources
+        return [_chunk("ctx")]
+
+    monkeypatch.setattr(pipeline_module, "search", _search)
+    monkeypatch.setattr(
+        pipeline_module, "_llm", lambda temperature=0.1: _StreamingLLM(["ok"])
+    )
+
+    pipeline_module.stream_answer("q", sources=["a.pdf"])
+
+    assert seen["sources"] == ["a.pdf"]
+
+
+# --- Conversational follow-ups ----------------------------------------------
+
+class _Reply:
+    def __init__(self, content: str) -> None:
+        self.content = content
+
+
+class _CondensingLLM:
+    """Returns a canned rewrite and records the prompt it was given."""
+
+    def __init__(self, rewrite: str) -> None:
+        self._rewrite = rewrite
+        self.prompts: list[str] = []
+
+    def invoke(self, messages: Any) -> _Reply:
+        self.prompts.append(messages[-1].content)
+        return _Reply(self._rewrite)
+
+
+def test_condense_question_without_history_skips_the_llm(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    def _no_llm(temperature: float = 0.1) -> Any:
+        raise AssertionError("condensing must not call the LLM with no history")
+
+    monkeypatch.setattr(pipeline_module, "_llm", _no_llm)
+
+    assert pipeline_module.condense_question("What is RAG?", []) == "What is RAG?"
+
+
+def test_condense_question_rewrites_follow_up(monkeypatch: pytest.MonkeyPatch) -> None:
+    llm = _CondensingLLM('"What are the limitations of RAG?"')
+    monkeypatch.setattr(pipeline_module, "_llm", lambda temperature=0.1: llm)
+    history = [
+        pipeline_module.ChatTurn(role="user", content="What is RAG?"),
+        pipeline_module.ChatTurn(role="assistant", content="Retrieval-augmented gen."),
+    ]
+
+    rewritten = pipeline_module.condense_question("What are its limitations?", history)
+
+    assert rewritten == "What are the limitations of RAG?"  # surrounding quotes stripped
+    assert "What is RAG?" in llm.prompts[0]  # the history was actually sent
+
+
+@pytest.mark.parametrize("bad", ["", "   ", "x" * 500])
+def test_condense_question_falls_back_on_implausible_rewrite(
+    monkeypatch: pytest.MonkeyPatch, bad: str
+) -> None:
+    monkeypatch.setattr(
+        pipeline_module, "_llm", lambda temperature=0.1: _CondensingLLM(bad)
+    )
+    history = [pipeline_module.ChatTurn(role="user", content="earlier")]
+
+    assert pipeline_module.condense_question("follow-up?", history) == "follow-up?"
+
+
+def test_condense_question_falls_back_when_llm_fails(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    class _BrokenLLM:
+        def invoke(self, _messages: Any) -> Any:
+            raise RuntimeError("Groq down")
+
+    monkeypatch.setattr(pipeline_module, "_llm", lambda temperature=0.1: _BrokenLLM())
+    history = [pipeline_module.ChatTurn(role="user", content="earlier")]
+
+    # A failed rewrite degrades to the raw question rather than failing the answer.
+    assert pipeline_module.condense_question("follow-up?", history) == "follow-up?"
+
+
+def test_stream_answer_retrieves_on_the_condensed_query(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    seen: dict[str, Any] = {}
+
+    def _search(q: str, top_k: int | None = None, sources: Any = None) -> list:
+        seen["query"] = q
+        return [_chunk("ctx")]
+
+    monkeypatch.setattr(pipeline_module, "search", _search)
+    monkeypatch.setattr(pipeline_module, "condense_question", lambda q, h: "standalone")
+    monkeypatch.setattr(
+        pipeline_module, "_llm", lambda temperature=0.1: _StreamingLLM(["ok"])
+    )
+    history = [pipeline_module.ChatTurn(role="user", content="earlier")]
+
+    pipeline_module.stream_answer("its limits?", history=history)
+
+    assert seen["query"] == "standalone"
+
+
+def test_build_messages_includes_prior_turns() -> None:
+    history = [
+        pipeline_module.ChatTurn(role="user", content="What is RAG?"),
+        pipeline_module.ChatTurn(role="assistant", content="Retrieval-augmented gen."),
+    ]
+
+    messages = pipeline_module._build_messages("And its limits?", [_chunk("ctx")], history)
+
+    # system + 2 prior turns + the grounded question
+    assert len(messages) == 4
+    assert messages[1].content == "What is RAG?"
+    assert messages[2].content == "Retrieval-augmented gen."
+    assert "And its limits?" in messages[-1].content
+
+
+def test_build_messages_truncates_long_history(monkeypatch: pytest.MonkeyPatch) -> None:
+    from dataclasses import replace
+
+    monkeypatch.setattr(
+        pipeline_module, "settings", replace(pipeline_module.settings, condense_history_turns=2)
+    )
+    history = [
+        pipeline_module.ChatTurn(role="user", content=f"turn {i}") for i in range(6)
+    ]
+
+    messages = pipeline_module._build_messages("q", [_chunk("ctx")], history)
+
+    assert len(messages) == 4  # system + last 2 turns + question
+    assert messages[1].content == "turn 4"

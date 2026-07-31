@@ -16,7 +16,7 @@ from app.agent.graph import run_agent  # noqa: E402
 from app.config import ConfigError, settings  # noqa: E402
 from app.logging_config import configure_logging  # noqa: E402
 from app.rag.ingest import IngestionError, ingest_pdf, ingest_url  # noqa: E402
-from app.rag.pipeline import stream_answer  # noqa: E402
+from app.rag.pipeline import ChatTurn, stream_answer  # noqa: E402
 from app.rag.vectorstore import delete_by_source, list_documents  # noqa: E402
 
 configure_logging()
@@ -72,6 +72,7 @@ def _inject_css() -> None:
 def _init_state() -> None:
     st.session_state.setdefault("messages", [])  # RAG chat history
     st.session_state.setdefault("agent_messages", [])  # agent chat history
+    st.session_state.setdefault("doc_scope", [])  # sources Q&A retrieval is limited to
     # Stable per-session id so the agent's checkpointer keeps conversation memory.
     st.session_state.setdefault("agent_thread_id", uuid.uuid4().hex)
 
@@ -155,6 +156,27 @@ def _knowledge_base() -> None:
                 else:
                     st.rerun()
 
+    _scope_selector(docs)
+
+
+def _scope_selector(docs: list) -> None:
+    """Let the user restrict Q&A retrieval to a subset of the ingested documents."""
+    titles = {d.source: d.title for d in docs}
+    # Drop any previously-selected document that has since been deleted, so the
+    # widget never renders with an option that no longer exists.
+    selected = [s for s in st.session_state.get("doc_scope", []) if s in titles]
+    if selected != st.session_state.get("doc_scope", []):
+        st.session_state.doc_scope = selected
+
+    st.multiselect(
+        "Search only in",
+        options=list(titles),
+        format_func=lambda s: titles[s],
+        key="doc_scope",
+        placeholder="All documents",
+        help="Q&A mode only. Leave empty to search the whole knowledge base.",
+    )
+
 
 def _render_qa_sources(sources: list[dict]) -> None:
     """Show the RAG citations for one message inside an expander."""
@@ -167,9 +189,11 @@ def _render_qa_sources(sources: list[dict]) -> None:
 
 def _render_qa_history() -> None:
     """Render the RAG Q&A conversation so far."""
+    scope = st.session_state.get("doc_scope", [])
+    scope_note = f" · scoped to {len(scope)} document(s)" if scope else ""
     st.caption(
         f"Ask questions answered strictly from your documents · "
-        f"model: `{settings.groq_model}`"
+        f"model: `{settings.groq_model}`{scope_note}"
     )
     for msg in st.session_state.messages:
         with st.chat_message(msg["role"]):
@@ -179,6 +203,13 @@ def _render_qa_history() -> None:
 
 def _process_qa(prompt: str) -> None:
     """Answer a new RAG question, streaming the reply, and append both turns."""
+    # Captured before the new turn is appended: this is the conversation the
+    # follow-up should be resolved against.
+    history = [
+        ChatTurn(role=m["role"], content=m["content"]) for m in st.session_state.messages
+    ]
+    scope = st.session_state.get("doc_scope", [])
+
     st.session_state.messages.append({"role": "user", "content": prompt})
     with st.chat_message("user"):
         st.markdown(prompt)
@@ -186,7 +217,7 @@ def _process_qa(prompt: str) -> None:
     with st.chat_message("assistant"):
         try:
             with st.spinner("Retrieving…"):
-                chunks, tokens = stream_answer(prompt)
+                chunks, tokens = stream_answer(prompt, sources=scope, history=history)
             text = st.write_stream(tokens)
         except (ConfigError, RuntimeError) as exc:
             st.error(str(exc))

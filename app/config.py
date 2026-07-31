@@ -71,6 +71,11 @@ class Settings:
     # otherwise be fed to the LLM as if it were grounding.
     min_relevance_score: float = 0.2
 
+    # Turns of prior conversation fed to the follow-up condenser and the answer
+    # prompt. Retrieval embeds the question alone, so a bare follow-up ("what
+    # about its limits?") must be rewritten against this history first.
+    condense_history_turns: int = 6
+
     # --- Agent (Phase 2) ---
     web_search_results: int = 5
     agent_recursion_limit: int = 12
