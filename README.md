@@ -20,13 +20,20 @@ tool use), and **workflow automation** (n8n). Built entirely on free-tier tools.
 ## What it does
 
 1. **RAG (Phase 1)** — upload PDFs or paste URLs, ask questions, get answers grounded
-   in those documents with source citations. Manage the knowledge base directly from
-   the sidebar: see every ingested document with its chunk count and delete any of them.
+   in those documents with source citations. Follow-up questions work: each one is
+   rewritten into a standalone query against the conversation before retrieval, so
+   "what about its limitations?" resolves to what you were actually discussing.
+   Retrieval can be scoped to specific documents. Manage the knowledge base directly
+   from the sidebar: see every ingested document with its chunk count and delete any
+   of them.
 2. **Agentic layer (Phase 2)** — an "Agent Mode" that autonomously chooses between
    searching your documents, searching the web (Tavily), and summarizing, chaining
    steps with a LangGraph state machine.
 3. **Workflow automation (Phase 3)** — n8n watches a Google Drive folder and
    auto-ingests new PDFs, and emails a daily digest of all documents via Gmail.
+4. **Evaluation** — a golden question set scored on retrieval (hit rate, precision,
+   MRR) and generation (faithfulness, answer relevance, correctness via LLM-as-judge),
+   so quality changes are measured rather than eyeballed. See below.
 
 ## Architecture
 
@@ -93,6 +100,22 @@ streamlit run ui/streamlit_app.py
 uvicorn app.main:app --reload
 ```
 
+## Evaluating retrieval quality
+
+Copy [`eval/dataset.example.json`](./eval/dataset.example.json) to `eval/dataset.json`,
+replace the cases with questions about documents you have ingested, then:
+
+```bash
+python scripts/run_eval.py --dataset eval/dataset.json --out eval/report.md
+python scripts/run_eval.py --no-judge          # retrieval metrics only (no LLM calls)
+```
+
+Each case is a `question`, plus an optional `ground_truth` and the
+`expected_sources` it should be answered from. Retrieval metrics are computed
+arithmetically; faithfulness, relevance, and correctness are graded by the LLM at
+temperature 0 against a fixed rubric. A case that fails is recorded and the run
+continues, so one bad question never costs you the report.
+
 ## Configuration
 
 All secrets are read from environment variables (`.env` locally). See
@@ -106,6 +129,8 @@ All secrets are read from environment variables (`.env` locally). See
 | `app/rag/` | Ingestion, retrieval, and the RAG answer pipeline |
 | `app/agent/` | LangGraph agent + tools (Phase 2) |
 | `app/workflows/` | n8n webhook receivers + digest generator (Phase 3) |
+| `app/eval/` | Golden-set evaluation: dataset, metrics, judge, runner |
+| `scripts/run_eval.py` | CLI to run the evaluation and write a Markdown report |
 | `ui/streamlit_app.py` | Streamlit frontend |
 | `n8n/workflows/` | Exported n8n workflow JSON (Drive auto-ingest, daily digest) |
 | `DEPLOY_AWS.md` | AWS EC2 deployment runbook |
