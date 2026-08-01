@@ -41,8 +41,8 @@ Thumbs.db
 *.log
 logs/
 
-# ---- Evaluation output (the dataset is committed, the report is generated) ----
-eval/report.md
+# ---- Evaluation output (the dataset is committed, the reports are generated) ----
+eval/report*.md
 
 CLAUDE.md
 INTERVIEW_CHEATSHEET.md

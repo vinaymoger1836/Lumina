@@ -43,13 +43,12 @@ def test_stem_handles_common_endings(word: str, stem: str) -> None:
     assert sparse._stem(word) == stem
 
 
-def test_term_index_is_stable_across_processes() -> None:
-    # CRC32, not the salted builtin hash: a vector written by the ingest worker
-    # must be readable by the API process.
-    assert sparse._term_index("qdrant") == sparse._term_index("qdrant")
-    assert sparse._term_index("qdrant") == 0x7FFFFFFF & 0xFFFFFFFF & sparse._term_index(
-        "qdrant"
-    )
+def test_term_index_is_a_stable_crc32_not_a_salted_hash() -> None:
+    # A vector written by the ingest worker must be readable by the API process,
+    # so the index cannot depend on Python's per-process hash seed.
+    from zlib import crc32
+
+    assert sparse._term_index("qdrant") == crc32(b"qdrant") & 0x7FFFFFFF
     assert 0 <= sparse._term_index("qdrant") <= 0x7FFFFFFF
 
 
@@ -209,7 +208,7 @@ def test_rerank_reorders_and_truncates_to_top_k(
         retriever_module, "rerank_scores", lambda q, texts: [0.1, 0.2, 0.3, 0.9]
     )
 
-    results = search("q", top_k=2)
+    results = search("qdrant", top_k=2)
 
     assert [c.text for c in results] == ["chunk 3", "chunk 2"]
     assert results[0].score == pytest.approx(0.9)
@@ -235,7 +234,7 @@ def test_search_keeps_retrieval_order_when_reranker_unavailable(
     _patch_retriever(monkeypatch, _points(3), rerank=True)
     monkeypatch.setattr(retriever_module, "rerank_scores", lambda q, texts: None)
 
-    results = search("q", top_k=2)
+    results = search("qdrant", top_k=2)
 
     assert [c.text for c in results] == ["chunk 0", "chunk 1"]
     assert results[0].score_kind == SCORE_RRF  # untouched by the reranker
@@ -259,7 +258,7 @@ def test_rerank_drops_candidates_below_the_floor(
         retriever_module, "rerank_scores", lambda q, texts: [0.9, 0.1, 0.6]
     )
 
-    results = search("q")
+    results = search("qdrant")
 
     assert [c.text for c in results] == ["chunk 0", "chunk 2"]
 
@@ -311,7 +310,7 @@ def test_supports_hybrid_detects_the_sparse_column(
 ) -> None:
     from app.rag import vectorstore
 
-    name = settings_name = vectorstore.settings.sparse_vector_name
+    name = vectorstore.settings.sparse_vector_name
     monkeypatch.setattr(vectorstore, "_hybrid_support", {})
     monkeypatch.setattr(
         vectorstore,
@@ -322,7 +321,6 @@ def test_supports_hybrid_detects_the_sparse_column(
     )
 
     assert vectorstore.supports_hybrid("c") is True
-    assert settings_name  # guards against an empty configured name
 
 
 def test_supports_hybrid_false_for_a_pre_hybrid_collection(

@@ -20,7 +20,10 @@ tool use), and **workflow automation** (n8n). Built entirely on free-tier tools.
 ## What it does
 
 1. **RAG (Phase 1)** — upload PDFs or paste URLs, ask questions, get answers grounded
-   in those documents with source citations. Follow-up questions work: each one is
+   in those documents with source citations. Retrieval is **hybrid** (dense embeddings
+   fused with lexical BM25-style matching) and the shortlist is **reranked by a
+   cross-encoder**, so exact terms like error codes and rare names are found as
+   reliably as paraphrases. Follow-up questions work: each one is
    rewritten into a standalone query against the conversation before retrieval, so
    "what about its limitations?" resolves to what you were actually discussing.
    Retrieval can be scoped to specific documents. Manage the knowledge base directly
@@ -50,7 +53,7 @@ tool use), and **workflow automation** (n8n). Built entirely on free-tier tools.
                     └──────┼────────────┼────────────┼──────────────────────────────────────────┘
                            ▼            ▼            ▼
                      Qdrant Cloud   Qdrant      Groq (Llama 3.3 70B) · Tavily
-                    (embeddings, ANN cosine search)
+                    (dense + sparse vectors, RRF fusion → cross-encoder rerank)
 
    n8n (AWS EC2, Docker) ── Drive poll ──► POST /ingest/pdf ──► auto-ingest
                         └── cron 15:00 ──► POST /webhooks/digest ──► Gmail digest email
@@ -64,6 +67,7 @@ tool use), and **workflow automation** (n8n). Built entirely on free-tier tools.
 | Orchestration | LangChain + LangGraph | Chains + agent state machine |
 | Vector DB | Qdrant Cloud | 1 GB free cluster, cosine ANN |
 | Embeddings | sentence-transformers `all-MiniLM-L6-v2` | 384-dim, runs locally |
+| Reranker | `cross-encoder/ms-marco-MiniLM-L-6-v2` | Reorders the retrieval shortlist |
 | Web search | Tavily | Agent web-search tool |
 | UI | Streamlit | Deployed on Hugging Face Spaces |
 | Backend | FastAPI | RAG + agent + webhook endpoints |
@@ -100,6 +104,85 @@ streamlit run ui/streamlit_app.py
 uvicorn app.main:app --reload
 ```
 
+## Hybrid retrieval and reranking
+
+A query runs down two paths at once and the results are combined:
+
+1. **Dense** — the query embedding is compared against chunk embeddings (cosine).
+   Good at meaning and paraphrase, blind to exact strings.
+2. **Lexical** — a sparse vector of the query's terms, one dimension per word.
+   Good at error codes, version numbers and rare names that embeddings smooth away.
+3. **Fusion** — Qdrant combines the two rankings server-side with Reciprocal Rank
+   Fusion, in a single round trip.
+4. **Reranking** — a cross-encoder reads the query and each shortlisted chunk
+   *together* (rather than comparing two independently-computed vectors) and
+   reorders them. Too slow to run over a collection; ideal over ~20 candidates.
+
+The sparse vectors need no extra dependency and no API: terms are hashed with CRC32
+(not Python's `hash()`, which is salted per process and would not survive a restart),
+weighted by BM25 term-frequency saturation, and the IDF half is applied by Qdrant
+itself via the sparse column's `Modifier.IDF` — a corpus-wide statistic no single
+ingest call could compute.
+
+Every stage degrades instead of failing: a collection without a sparse column falls
+back to dense-only search, and an unreachable reranker leaves the fused order intact.
+
+### Measured effect
+
+Against the 12-case golden set (`eval/dataset.json`), natural-language questions:
+
+| Config | Precision | MRR | Correctness @ `top_k=1` |
+|--------|----------:|----:|------------------------:|
+| Dense only | 0.900 | 0.958 | 0.818 |
+| Hybrid, no rerank | — | — | 0.800 |
+| **Hybrid + rerank** | **0.982** | **1.000** | **0.909** |
+
+Two honest caveats. **Fusion on its own is not an improvement** — at `top_k=1` it scored
+slightly *below* plain dense search, because RRF promotes keyword matches that nothing
+then demotes; it needs the reranker to pay off. And with 12 cases the correctness
+column moves in steps of ~0.09, so it is one case flipping, not a trend.
+
+The clearer win is the one prose questions cannot show. Searching for a literal string
+that appears verbatim in exactly one document, and checking whether the retrieved
+chunk actually contains it:
+
+| Probe | Dense only | Hybrid |
+|-------|-----------|--------|
+| `Mendeleev` | **0 chunks returned** | rank 1 |
+| `ribulose bisphosphate` | miss | rank 1 |
+| `115200 baud` | miss | rank 1 |
+| `esptool` | miss | rank 1 |
+| *(7 probes total)* | **3/7** | **7/7** |
+
+`Mendeleev` is the case worth internalising: the corpus contains "the Russian chemist
+Dmitri Mendeleev", but no chunk cleared the 0.2 cosine floor, so dense search returned
+*nothing at all* for a name that is right there in the text.
+
+### Migrating an existing collection
+
+Qdrant cannot add a sparse vector to a collection after creation, so an existing
+knowledge base has to be copied into one that declares both vectors. The chunk text
+is already stored in the payload, so this re-encodes rather than re-ingests — no
+re-embedding, no re-uploading of PDFs:
+
+```bash
+python scripts/migrate_hybrid.py --target lumina_docs_hybrid
+# then set QDRANT_COLLECTION=lumina_docs_hybrid
+```
+
+The source collection is left untouched, so the switch is reversible.
+
+### Configuration
+
+| Variable | Default | Effect |
+|----------|---------|--------|
+| `HYBRID_SEARCH` | `true` | Fuse the lexical branch with the dense one |
+| `RERANK_ENABLED` | `true` | Cross-encoder reranking of the shortlist |
+| `RERANK_MODEL` | `cross-encoder/ms-marco-MiniLM-L-6-v2` | Reranker weights (~90 MB) |
+
+Reranking adds a model download on first use and a few hundred milliseconds per
+query; set `RERANK_ENABLED=false` on very constrained hosts.
+
 ## Evaluating retrieval quality
 
 Copy [`eval/dataset.example.json`](./eval/dataset.example.json) to `eval/dataset.json`,
@@ -116,6 +199,19 @@ arithmetically; faithfulness, relevance, and correctness are graded by the LLM a
 temperature 0 against a fixed rubric. A case that fails is recorded and the run
 continues, so one bad question never costs you the report.
 
+Because the retrieval knobs are environment variables, one dataset can be replayed
+across configurations to compare them:
+
+```bash
+HYBRID_SEARCH=false RERANK_ENABLED=false python scripts/run_eval.py --out eval/report_dense.md
+HYBRID_SEARCH=true  RERANK_ENABLED=true  python scripts/run_eval.py --out eval/report_hybrid.md
+```
+
+Document-level metrics saturate quickly on a small corpus of unrelated documents —
+every question's answer lives in an obviously different file. `--top-k 1` is the
+sharper test: with a single chunk retrieved, the *correctness* score reflects
+whether ranking put the one right chunk on top.
+
 ## Configuration
 
 All secrets are read from environment variables (`.env` locally). See
@@ -129,8 +225,11 @@ All secrets are read from environment variables (`.env` locally). See
 | `app/rag/` | Ingestion, retrieval, and the RAG answer pipeline |
 | `app/agent/` | LangGraph agent + tools (Phase 2) |
 | `app/workflows/` | n8n webhook receivers + digest generator (Phase 3) |
+| `app/rag/sparse.py` | Lexical sparse vectors (CRC32-hashed terms, BM25 weights) |
+| `app/rag/rerank.py` | Cross-encoder reranking of retrieval candidates |
 | `app/eval/` | Golden-set evaluation: dataset, metrics, judge, runner |
 | `scripts/run_eval.py` | CLI to run the evaluation and write a Markdown report |
+| `scripts/migrate_hybrid.py` | CLI to copy a collection into a hybrid-capable one |
 | `ui/streamlit_app.py` | Streamlit frontend |
 | `n8n/workflows/` | Exported n8n workflow JSON (Drive auto-ingest, daily digest) |
 | `DEPLOY_AWS.md` | AWS EC2 deployment runbook |

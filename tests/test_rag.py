@@ -114,11 +114,24 @@ class _RecordingClient:
 
 
 def _patch_retriever(monkeypatch: pytest.MonkeyPatch) -> _RecordingClient:
-    """Point the retriever at a fake Qdrant client returning one hit."""
+    """Point the retriever at a fake Qdrant client returning one hit.
+
+    Hybrid search and reranking are switched off here so these tests exercise the
+    dense path alone; their own behaviour is covered in tests/test_hybrid.py.
+    """
+    from dataclasses import replace
+
     client = _RecordingClient([_FakePoint({"text": "hit", "source": "a.pdf"}, 0.7)])
     monkeypatch.setattr(retriever_module, "get_client", lambda: client)
     monkeypatch.setattr(retriever_module, "ensure_collection", lambda: "c")
     monkeypatch.setattr(retriever_module, "embed_query", lambda q: [0.0])
+    monkeypatch.setattr(
+        retriever_module,
+        "settings",
+        replace(
+            retriever_module.settings, hybrid_search=False, rerank_enabled=False
+        ),
+    )
     return client
 
 

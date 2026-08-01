@@ -1,0 +1,64 @@
+{
+  "cases": [
+    {
+      "question": "In the Calvin cycle, what is carbon dioxide fixed to, and what does it eventually form?",
+      "ground_truth": "Carbon dioxide is fixed to ribulose bisphosphate (RuBP), eventually forming glyceraldehyde 3-phosphate.",
+      "expected_sources": ["200-Science-Facts-to-Know.pdf"]
+    },
+    {
+      "question": "Who invented the periodic table and how is the current version ordered?",
+      "ground_truth": "The Russian chemist Dmitri Mendeleev invented it; the current periodic table is organized in order of increasing atomic number.",
+      "expected_sources": ["200-Science-Facts-to-Know.pdf"]
+    },
+    {
+      "question": "What are hydrogen bonds, and which atoms can the partially negative side form between?",
+      "ground_truth": "Weak bonds from the attraction between a partially positive hydrogen on one molecule and a partially negative atom on another; the partially negative atom is only nitrogen, oxygen or fluoride.",
+      "expected_sources": ["200-Science-Facts-to-Know.pdf"]
+    },
+    {
+      "question": "Which scientist demonstrated superposition using a namesake cat, and what nationality were they?",
+      "ground_truth": "Erwin Schrodinger, an Austrian physician.",
+      "expected_sources": ["200-Science-Facts-to-Know.pdf"]
+    },
+    {
+      "question": "Who coined the term radioactivity and what element did they discover?",
+      "ground_truth": "Marie Curie, a Polish scientist, coined 'radioactivity' and discovered radium with her husband Pierre.",
+      "expected_sources": ["200-Science-Facts-to-Know.pdf"]
+    },
+    {
+      "question": "Which mathematician names the transcendental number e, and what is that number the base of?",
+      "ground_truth": "Leonhard Euler, an 18th-century Swiss mathematician; e is the base of the natural logarithm.",
+      "expected_sources": ["200-Science-Facts-to-Know.pdf"]
+    },
+    {
+      "question": "What are the two main stages of photosynthesis?",
+      "ground_truth": "The Calvin Cycle and the Light Dependent Reactions.",
+      "expected_sources": ["200-Science-Facts-to-Know.pdf"]
+    },
+    {
+      "question": "What is ATP described as?",
+      "ground_truth": "The energy currency of the cell, the form of energy that food and nutrients are converted into.",
+      "expected_sources": ["200-Science-Facts-to-Know.pdf"]
+    },
+    {
+      "question": "What is prompt stuffing?",
+      "ground_truth": "Adding relevant context to the user's input so the LLM prioritizes the supplied data over its pre-existing training knowledge, by placing key information early in the prompt.",
+      "expected_sources": ["https://en.wikipedia.org/wiki/Retrieval-augmented_generation"]
+    },
+    {
+      "question": "What is RAG poisoning and what is its worst-case outcome?",
+      "ground_truth": "Retrieving factually correct but misleading sources, causing interpretation errors; in the worst case the model combines details from multiple sources into a misleading response.",
+      "expected_sources": ["https://en.wikipedia.org/wiki/Retrieval-augmented_generation"]
+    },
+    {
+      "question": "Which chunking strategies are described for splitting documents?",
+      "ground_truth": "Fixed length with overlap, syntax-based chunking into sentences (using libraries such as spaCy or NLTK), and file format-based chunking that respects natural structures like functions, classes or HTML tables.",
+      "expected_sources": ["https://en.wikipedia.org/wiki/Retrieval-augmented_generation"]
+    },
+    {
+      "question": "Who won the 2019 Nobel Prize in Literature?",
+      "ground_truth": "Not covered by the ingested documents - the assistant should say it does not know.",
+      "expected_sources": []
+    }
+  ]
+}
