@@ -32,6 +32,14 @@ def _get(name: str, default: str | None = None) -> str | None:
     return value or default
 
 
+def _get_bool(name: str, default: bool) -> bool:
+    """Return a boolean env var, accepting the usual truthy/falsy spellings."""
+    raw = _get(name)
+    if raw is None:
+        return default
+    return raw.lower() in {"1", "true", "yes", "on"}
+
+
 @dataclass(frozen=True)
 class Settings:
     """Typed view of all runtime configuration."""
@@ -75,6 +83,36 @@ class Settings:
     # prompt. Retrieval embeds the question alone, so a bare follow-up ("what
     # about its limits?") must be rewritten against this history first.
     condense_history_turns: int = 6
+
+    # --- Hybrid retrieval + reranking ---
+    # Dense embeddings match meaning but miss literal terms (error codes, rare
+    # names). Hybrid search runs a lexical branch alongside the dense one and
+    # fuses the two rankings server-side with Reciprocal Rank Fusion.
+    hybrid_search: bool = field(
+        default_factory=lambda: _get_bool("HYBRID_SEARCH", True)
+    )
+    # Name of the sparse vector column in Qdrant. Collections created before
+    # hybrid retrieval lack it, and Qdrant cannot add one in place — such
+    # collections fall back to dense-only until migrated.
+    sparse_vector_name: str = field(
+        default_factory=lambda: _get("SPARSE_VECTOR_NAME", "lexical")
+    )
+    # A cross-encoder reads (query, chunk) together instead of comparing two
+    # independent embeddings, so it ranks far better than either retrieval
+    # branch — but it is too slow to run over the whole collection. Retrieve
+    # this many candidates, rerank them, then keep top_k.
+    rerank_enabled: bool = field(
+        default_factory=lambda: _get_bool("RERANK_ENABLED", True)
+    )
+    rerank_model: str = field(
+        default_factory=lambda: _get(
+            "RERANK_MODEL", "cross-encoder/ms-marco-MiniLM-L-6-v2"
+        )
+    )
+    retrieval_candidates: int = 20
+    # Reranked scores are relevance probabilities in [0, 1], a different scale
+    # from cosine similarity. 0.0 keeps every candidate the reranker ordered.
+    rerank_min_score: float = 0.0
 
     # --- Agent (Phase 2) ---
     web_search_results: int = 5
