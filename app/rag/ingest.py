@@ -20,7 +20,13 @@ from qdrant_client.http import models as qmodels
 
 from app.config import settings
 from app.rag.embeddings import embed_texts
-from app.rag.vectorstore import delete_by_source, ensure_collection, get_client
+from app.rag.sparse import encode_document
+from app.rag.vectorstore import (
+    delete_by_source,
+    ensure_collection,
+    get_client,
+    supports_hybrid,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -105,10 +111,20 @@ def _upsert(
     collection = ensure_collection()
     delete_by_source(source, collection)
     vectors = embed_texts(texts)
+    hybrid = supports_hybrid(collection)
     points = [
         qmodels.PointStruct(
             id=str(uuid.uuid4()),
-            vector=vector,
+            # Dense-only collections take a bare vector; hybrid ones take the map
+            # form, where "" addresses the unnamed dense vector.
+            vector=(
+                {
+                    "": vector,
+                    settings.sparse_vector_name: encode_document(text),
+                }
+                if hybrid
+                else vector
+            ),
             payload={
                 "text": text,
                 "source": source,
