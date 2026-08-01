@@ -137,7 +137,13 @@ def _upsert(
         for idx, (text, vector, page) in enumerate(zip(texts, vectors, pages, strict=True))
     ]
     get_client().upsert(collection_name=collection, points=points)
-    logger.info("Upserted %d chunks from '%s' into '%s'", len(points), source, collection)
+    logger.info(
+        "Upserted %d chunks from '%s' into '%s' (hybrid=%s)",
+        len(points),
+        source,
+        collection,
+        hybrid,
+    )
     return len(points)
 
 
