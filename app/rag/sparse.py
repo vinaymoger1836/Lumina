@@ -101,7 +101,8 @@ def encode_query(text: str) -> qmodels.SparseVector:
     importance, so query terms get a flat weight and let Qdrant's IDF decide
     which of them actually discriminate.
     """
-    return qmodels.SparseVector(indices=list(_counts(text)), values=[1.0] * len(_counts(text)))
+    indices = list(_counts(text))
+    return qmodels.SparseVector(indices=indices, values=[1.0] * len(indices))
 
 
 def is_empty(vector: qmodels.SparseVector) -> bool:
