@@ -40,6 +40,12 @@ def get_client() -> QdrantClient:
     )
 
 
+# Per-collection answer to "does this have the sparse vector column?", cached
+# because it costs a round trip and cannot change while the process runs (Qdrant
+# has no way to add a sparse vector to an existing collection).
+_hybrid_support: dict[str, bool] = {}
+
+
 def ensure_collection(collection: str | None = None) -> str:
     """Create the collection if missing; return its name.
     Vector size is taken from the embedding model so the two can never drift.
@@ -50,12 +56,21 @@ def ensure_collection(collection: str | None = None) -> str:
         return name
 
     dim = embedding_dimension()
-    logger.info("Creating Qdrant collection '%s' (dim=%d, cosine)", name, dim)
+    logger.info("Creating Qdrant collection '%s' (dim=%d, cosine + sparse)", name, dim)
     client.create_collection(
         collection_name=name,
+        # The dense vector stays unnamed so collections predating hybrid search
+        # keep the same shape and the dense query path is identical for both.
         vectors_config=qmodels.VectorParams(
             size=dim, distance=qmodels.Distance.COSINE
         ),
+        # IDF is computed server-side from collection statistics, which no single
+        # ingest call could know.
+        sparse_vectors_config={
+            settings.sparse_vector_name: qmodels.SparseVectorParams(
+                index=qmodels.SparseIndexParams(), modifier=qmodels.Modifier.IDF
+            )
+        },
     )
     # Index on `source` so we can filter/delete by document later.
     client.create_payload_index(
@@ -63,7 +78,37 @@ def ensure_collection(collection: str | None = None) -> str:
         field_name="source",
         field_schema=qmodels.PayloadSchemaType.KEYWORD,
     )
+    _hybrid_support[name] = True
     return name
+
+
+def supports_hybrid(collection: str | None = None) -> bool:
+    """True when this collection has the sparse vector column hybrid search needs.
+
+    Collections created before hybrid retrieval hold only the dense vector, and
+    Qdrant rejects adding a sparse vector to an existing collection — so those
+    keep working as pure dense search until `scripts/migrate_hybrid.py` copies
+    them into a collection that has both.
+    """
+    name = collection or settings.qdrant_collection
+    if name in _hybrid_support:
+        return _hybrid_support[name]
+    try:
+        params = get_client().get_collection(name).config.params
+        available = set(params.sparse_vectors or {})
+    except Exception as exc:  # noqa: BLE001 - a probe failure must not fail a search
+        logger.warning("Could not read collection config for '%s': %s", name, exc)
+        return False
+    supported = settings.sparse_vector_name in available
+    if not supported:
+        logger.warning(
+            "Collection '%s' has no '%s' sparse vector; falling back to dense-only "
+            "search. Run scripts/migrate_hybrid.py to enable hybrid retrieval.",
+            name,
+            settings.sparse_vector_name,
+        )
+    _hybrid_support[name] = supported
+    return supported
 
 
 def list_documents(collection: str | None = None) -> list[StoredDocument]:
