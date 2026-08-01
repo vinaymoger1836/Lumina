@@ -17,7 +17,8 @@ from app.config import ConfigError, settings  # noqa: E402
 from app.logging_config import configure_logging  # noqa: E402
 from app.rag.ingest import IngestionError, ingest_pdf, ingest_url  # noqa: E402
 from app.rag.pipeline import ChatTurn, stream_answer  # noqa: E402
-from app.rag.vectorstore import delete_by_source, list_documents  # noqa: E402
+from app.rag.vectorstore import delete
+_by_source, list_documents  # noqa: E402
 
 configure_logging()
 logger = logging.getLogger(__name__)
