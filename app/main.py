@@ -70,6 +70,10 @@ class Source(BaseModel):
     citation: str
     source: str
     score: float
+    score_kind: str = Field(
+        default="cosine",
+        description="Which ranker produced `score`: cosine, rrf or rerank.",
+    )
 
 
 class AskResponse(BaseModel):
@@ -167,7 +171,12 @@ def ask_endpoint(req: AskRequest) -> AskResponse:
     except RuntimeError as exc:
         raise HTTPException(status_code=502, detail=str(exc)) from exc
     sources = [
-        Source(citation=c.citation(), source=c.source, score=c.score)
+        Source(
+            citation=c.citation(),
+            source=c.source,
+            score=c.score,
+            score_kind=c.score_kind,
+        )
         for c in result.sources
     ]
     return AskResponse(answer=result.text, sources=sources)

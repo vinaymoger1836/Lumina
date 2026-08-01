@@ -187,7 +187,10 @@ def _render_qa_sources(sources: list[dict]) -> None:
         return
     with st.expander("Sources"):
         for i, src in enumerate(sources, start=1):
-            st.markdown(f"**[{i}]** {src['citation']} · score {src['score']:.3f}")
+            # The score's scale depends on which ranker produced it, so label it
+            # rather than showing a bare number that means different things.
+            kind = src.get("score_kind", "cosine")
+            st.markdown(f"**[{i}]** {src['citation']} · {kind} {src['score']:.3f}")
 
 
 def _render_qa_history() -> None:
