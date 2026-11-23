@@ -66,7 +66,7 @@ class Settings:
         )
     )
     groq_model: str = field(
-        default_factory=lambda: _get("GROQ_MODEL", "llama-3.3-70b-versatile")
+        default_factory=lambda: _get("GROQ_MODEL", "openai/gpt-oss-120b")
     )
 
     # --- Ingestion / retrieval defaults ---
