@@ -30,6 +30,7 @@ from langgraph.graph.state import CompiledStateGraph
 from langgraph.prebuilt import ToolNode, tools_condition
 
 from app.agent.tools import TOOLS, SourceRef
+from app.citations import normalize_citations
 from app.config import settings
 from app.llm import build_chat_model, describe_llm_failure
 
@@ -241,7 +242,7 @@ def run_agent(question: str, thread_id: str = "default") -> AgentResult:
 
     messages = state["messages"]
     final = messages[-1].content if messages else ""
-    text = final.strip() if isinstance(final, str) else str(final)
+    text = normalize_citations(final.strip() if isinstance(final, str) else str(final))
     sources, tools_used = _collect_turn(messages)
     logger.info("Agent answered using tools=%s, %d sources", tools_used, len(sources))
     return AgentResult(text=text, sources=sources, tools_used=tools_used)

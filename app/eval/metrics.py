@@ -17,7 +17,7 @@ from dataclasses import dataclass
 
 from langchain_core.messages import HumanMessage, SystemMessage
 
-from app.llm import build_chat_model
+from app.llm import build_chat_model, describe_llm_failure
 
 logger = logging.getLogger(__name__)
 
@@ -157,7 +157,7 @@ def judge_answer(
         )
     except Exception as exc:  # noqa: BLE001 - reported per case, never aborts the run
         logger.error("Judge model call failed: %s", exc)
-        raise JudgeError("The judge model is currently unavailable.") from exc
+        raise JudgeError(describe_llm_failure(exc, "The judge model")) from exc
 
     content = response.content if isinstance(response.content, str) else str(response.content)
     return parse_verdict(content, has_reference=bool(ground_truth))

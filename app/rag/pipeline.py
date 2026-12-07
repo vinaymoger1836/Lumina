@@ -9,6 +9,7 @@ from dataclasses import dataclass
 from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_groq import ChatGroq
 
+from app.citations import normalize_citation_stream, normalize_citations
 from app.config import settings
 from app.llm import build_chat_model, describe_llm_failure
 from app.rag.retriever import RetrievedChunk, search
@@ -157,7 +158,7 @@ def answer_question(
         raise RuntimeError(describe_llm_failure(exc)) from exc
 
     text = response.content if isinstance(response.content, str) else str(response.content)
-    return Answer(text=text.strip(), sources=chunks)
+    return Answer(text=normalize_citations(text).strip(), sources=chunks)
 
 
 def stream_answer(
@@ -193,4 +194,4 @@ def stream_answer(
             logger.error("Groq LLM stream failed: %s", exc)
             raise RuntimeError(describe_llm_failure(exc)) from exc
 
-    return chunks, _tokens()
+    return chunks, normalize_citation_stream(_tokens())

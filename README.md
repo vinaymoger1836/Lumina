@@ -142,6 +142,11 @@ slightly *below* plain dense search, because RRF promotes keyword matches that n
 then demotes; it needs the reranker to pay off. And with 12 cases the correctness
 column moves in steps of ~0.09, so it is one case flipping, not a trend.
 
+**Re-measured after switching the LLM to `openai/gpt-oss-120b` (2026-12-07):** hybrid +
+rerank at `top_k=5` scored faithfulness, relevance and correctness 1.000 (precision
+0.982, MRR 1.000); at `top_k=1`, correctness was **0.917**. Quality held through the
+model swap. The table above is from the Llama 3.3 70B runs.
+
 The clearer win is the one prose questions cannot show. Searching for a literal string
 that appears verbatim in exactly one document, and checking whether the retrieved
 chunk actually contains it:
