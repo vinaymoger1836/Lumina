@@ -392,3 +392,16 @@ def test_build_messages_truncates_long_history(monkeypatch: pytest.MonkeyPatch) 
 
     assert len(messages) == 4  # system + last 2 turns + question
     assert messages[1].content == "turn 4"
+
+
+def test_extract_pdf_pages_counts_pages_without_text() -> None:
+    import fitz
+
+    from app.rag.ingest import _extract_pdf_pages
+
+    doc = fitz.open()
+    doc.new_page().insert_text((72, 72), "Real text on page one")
+    doc.new_page()  # blank, like a scanned image page with no text layer
+    pages, skipped = _extract_pdf_pages(doc.tobytes())
+    assert [n for n, _ in pages] == [1]
+    assert skipped == 1

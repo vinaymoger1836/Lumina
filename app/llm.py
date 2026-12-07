@@ -7,6 +7,7 @@ instantiating ChatGroq directly.
 
 from __future__ import annotations
 
+import groq
 from langchain_groq import ChatGroq
 
 from app.config import settings
@@ -21,3 +22,27 @@ def build_chat_model(temperature: float = 0.1) -> ChatGroq:
         temperature=temperature,
         max_retries=2,
     )
+
+
+def _root_causes(exc: BaseException) -> list[BaseException]:
+    """Return the exception and everything it was raised from, outermost first."""
+    chain: list[BaseException] = []
+    current: BaseException | None = exc
+    while current is not None and current not in chain:
+        chain.append(current)
+        current = current.__cause__ or current.__context__
+    return chain
+
+
+def describe_llm_failure(exc: BaseException, subject: str = "The language model") -> str:
+    """Return a user-facing message that says whether retrying can help."""
+    for cause in _root_causes(exc):
+        if isinstance(cause, groq.AuthenticationError):
+            return (
+                f"{subject} is not configured correctly: the Groq API key was rejected "
+                "(invalid or expired). Retrying won't help; the administrator needs "
+                "to update GROQ_API_KEY."
+            )
+        if isinstance(cause, groq.RateLimitError):
+            return f"{subject} is rate-limited right now. Please wait a minute and retry."
+    return f"{subject} is currently unavailable. Please try again shortly."

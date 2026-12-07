@@ -7,7 +7,7 @@ sdk: streamlit
 sdk_version: 1.58.0
 app_file: ui/streamlit_app.py
 pinned: false
-short_description: RAG over your PDFs and URLs, answered by Llama 3.3
+short_description: RAG over your PDFs and URLs, with citations and an agent
 ---
 
 # Lumina — AI Research & Knowledge Agent
@@ -27,8 +27,8 @@ tool use), and **workflow automation** (n8n). Built entirely on free-tier tools.
    rewritten into a standalone query against the conversation before retrieval, so
    "what about its limitations?" resolves to what you were actually discussing.
    Retrieval can be scoped to specific documents. Manage the knowledge base directly
-   from the sidebar: see every ingested document with its chunk count and delete any
-   of them.
+   from the sidebar: see every ingested document with its chunk count and, once
+   unlocked with the admin password, delete any of them.
 2. **Agentic layer (Phase 2)** — an "Agent Mode" that autonomously chooses between
    searching your documents, searching the web (Tavily), and summarizing, chaining
    steps with a LangGraph state machine.
@@ -47,12 +47,12 @@ tool use), and **workflow automation** (n8n). Built entirely on free-tier tools.
                                                          │ HTTP
                     ┌────────────────────────── FastAPI (AWS EC2) ─────────────────────────────┐
    PyMuPDF ────────►│  /ingest · /ask · /agent/ask · /documents · /webhooks/{ingest,digest}    │
-   WebBaseLoader    │      │            │            │                                          │
+   safe URL fetch   │      │            │            │                                          │
                     │      ▼            ▼            ▼                                          │
                     │  chunk+embed   retrieve    LangGraph agent (search_docs/web_search/…)     │
                     └──────┼────────────┼────────────┼──────────────────────────────────────────┘
                            ▼            ▼            ▼
-                     Qdrant Cloud   Qdrant      Groq (Llama 3.3 70B) · Tavily
+                     Qdrant Cloud   Qdrant      Groq (gpt-oss-120b) · Tavily
                     (dense + sparse vectors, RRF fusion → cross-encoder rerank)
 
    n8n (AWS EC2, Docker) ── Drive poll ──► POST /ingest/pdf ──► auto-ingest
@@ -63,7 +63,7 @@ tool use), and **workflow automation** (n8n). Built entirely on free-tier tools.
 
 | Layer | Tool | Notes |
 |-------|------|-------|
-| LLM | Groq API (Llama 3.3 70B) | Fast, generous free tier |
+| LLM | Groq API (`openai/gpt-oss-120b`, set via `GROQ_MODEL`) | Fast, generous free tier |
 | Orchestration | LangChain + LangGraph | Chains + agent state machine |
 | Vector DB | Qdrant Cloud | 1 GB free cluster, cosine ANN |
 | Embeddings | sentence-transformers `all-MiniLM-L6-v2` | 384-dim, runs locally |
@@ -72,7 +72,7 @@ tool use), and **workflow automation** (n8n). Built entirely on free-tier tools.
 | UI | Streamlit | Deployed on Hugging Face Spaces |
 | Backend | FastAPI | RAG + agent + webhook endpoints |
 | Automation | n8n (self-hosted) | Google Drive + Gmail workflows |
-| Doc parsing | PyMuPDF | PDF text extraction |
+| Doc parsing | PyMuPDF · BeautifulSoup | PDF text extraction · HTML to readable text |
 | Deploy | Hugging Face Spaces (UI) · AWS EC2 (API + n8n) | Docker Compose on one t3.micro |
 
 ## Deployment
@@ -212,6 +212,23 @@ every question's answer lives in an obviously different file. `--top-k 1` is the
 sharper test: with a single chunk retrieved, the *correctness* score reflects
 whether ranking put the one right chunk on top.
 
+## Security
+
+- **URL ingestion can't reach private networks.** Fetching a URL is a request made
+  by the server on the user's behalf, and whatever it fetches becomes answerable
+  through Q&A. So `app/rag/safe_fetch.py` checks every hop, redirects included:
+  http(s) on standard ports only, no embedded credentials, and every address the
+  host resolves to must be publicly routable. That blocks cloud metadata
+  (`169.254.169.254`), `localhost` services such as n8n, and RFC 1918 ranges.
+  Responses are capped at 5 MB and must be HTML or plain text.
+- **Deleting documents needs the admin password.** The knowledge base is shared by
+  everyone using the demo. Set `ADMIN_PASSWORD` to enable deletion: the UI shows a
+  "🔒 Admin" unlock, and `DELETE /documents/...` needs an `X-Admin-Token` header.
+  When it is unset, deletion is disabled everywhere.
+- **Webhooks are token-authenticated** (`X-Webhook-Token`, constant-time compare).
+- **Secrets only live in the environment.** A rejected Groq key is reported as a
+  configuration problem rather than as "try again shortly".
+
 ## Configuration
 
 All secrets are read from environment variables (`.env` locally). See
@@ -222,6 +239,8 @@ All secrets are read from environment variables (`.env` locally). See
 | Path | Purpose |
 |------|---------|
 | `app/config.py` | Central settings + secret loading (the only place env vars are read) |
+| `app/auth.py` | Admin-password check guarding destructive actions |
+| `app/rag/safe_fetch.py` | Fetches URLs for ingestion, blocking private and internal addresses |
 | `app/rag/` | Ingestion, retrieval, and the RAG answer pipeline |
 | `app/agent/` | LangGraph agent + tools (Phase 2) |
 | `app/workflows/` | n8n webhook receivers + digest generator (Phase 3) |

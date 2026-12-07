@@ -91,14 +91,57 @@ def test_get_documents_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     }
 
 
+def _with_admin_password(monkeypatch: pytest.MonkeyPatch, password: str | None) -> None:
+    """Point the auth module at settings with the given ADMIN_PASSWORD."""
+    from dataclasses import replace
+
+    from app import auth
+
+    monkeypatch.setattr(auth, "settings", replace(auth.settings, admin_password=password))
+
+
 def test_delete_document_endpoint(monkeypatch: pytest.MonkeyPatch) -> None:
     called: dict[str, str] = {}
+    _with_admin_password(monkeypatch, "s3cret")
     monkeypatch.setattr(
         main_module,
         "delete_by_source",
         lambda source, collection=None: called.__setitem__("source", source),
     )
-    resp = TestClient(app).delete("/documents/a.pdf")
+    resp = TestClient(app).delete("/documents/a.pdf", headers={"X-Admin-Token": "s3cret"})
     assert resp.status_code == 200
     assert resp.json() == {"source": "a.pdf", "deleted": True}
     assert called["source"] == "a.pdf"
+
+
+@pytest.mark.parametrize(
+    ("password", "header", "status"),
+    [
+        (None, "anything", 503),  # deletion disabled when no password configured
+        ("s3cret", None, 401),  # missing token
+        ("s3cret", "wrong", 401),  # wrong token
+    ],
+)
+def test_delete_document_requires_admin(
+    monkeypatch: pytest.MonkeyPatch, password: str | None, header: str | None, status: int
+) -> None:
+    deleted: list[str] = []
+    _with_admin_password(monkeypatch, password)
+    monkeypatch.setattr(
+        main_module, "delete_by_source", lambda source, collection=None: deleted.append(source)
+    )
+    headers = {"X-Admin-Token": header} if header else {}
+    resp = TestClient(app).delete("/documents/a.pdf", headers=headers)
+    assert resp.status_code == status
+    assert deleted == []
+
+
+def test_is_admin_rejects_empty_and_unset(monkeypatch: pytest.MonkeyPatch) -> None:
+    from app import auth
+
+    _with_admin_password(monkeypatch, None)
+    assert auth.is_admin("") is False
+    assert auth.is_admin("x") is False
+    _with_admin_password(monkeypatch, "s3cret")
+    assert auth.is_admin(None) is False
+    assert auth.is_admin("s3cret") is True

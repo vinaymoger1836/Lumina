@@ -10,7 +10,7 @@ from langchain_core.messages import AIMessage, HumanMessage, SystemMessage
 from langchain_groq import ChatGroq
 
 from app.config import settings
-from app.llm import build_chat_model
+from app.llm import build_chat_model, describe_llm_failure
 from app.rag.retriever import RetrievedChunk, search
 
 logger = logging.getLogger(__name__)
@@ -154,9 +154,7 @@ def answer_question(
         response = _llm().invoke(messages)
     except Exception as exc:
         logger.error("Groq LLM call failed: %s", exc)
-        raise RuntimeError(
-            "The language model is currently unavailable. Please try again shortly."
-        ) from exc
+        raise RuntimeError(describe_llm_failure(exc)) from exc
 
     text = response.content if isinstance(response.content, str) else str(response.content)
     return Answer(text=text.strip(), sources=chunks)
@@ -193,8 +191,6 @@ def stream_answer(
                     yield content
         except Exception as exc:
             logger.error("Groq LLM stream failed: %s", exc)
-            raise RuntimeError(
-                "The language model is currently unavailable. Please try again shortly."
-            ) from exc
+            raise RuntimeError(describe_llm_failure(exc)) from exc
 
     return chunks, _tokens()

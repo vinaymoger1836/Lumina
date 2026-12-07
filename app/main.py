@@ -9,10 +9,11 @@ from __future__ import annotations
 import logging
 from typing import Literal
 
-from fastapi import FastAPI, File, HTTPException, UploadFile
+from fastapi import Depends, FastAPI, File, Header, HTTPException, UploadFile
 from pydantic import BaseModel, Field
 
 from app.agent.graph import run_agent
+from app.auth import admin_configured, is_admin
 from app.config import ConfigError
 from app.logging_config import configure_logging
 from app.rag.ingest import IngestionError, ingest_pdf, ingest_url
@@ -40,6 +41,9 @@ class IngestResponse(BaseModel):
     source_type: str
     title: str
     chunks: int
+    skipped_pages: int = Field(
+        default=0, description="PDF pages with no text layer (scanned) that were skipped."
+    )
 
 
 class ChatMessage(BaseModel):
@@ -212,7 +216,22 @@ def list_documents_endpoint() -> DocumentsResponse:
     )
 
 
-@app.delete("/documents/{source:path}", response_model=DeleteDocumentResponse)
+def require_admin(x_admin_token: str | None = Header(default=None)) -> None:
+    """Authorize a destructive call: 503 if deletion is disabled, 401 if the token is wrong."""
+    if not admin_configured():
+        raise HTTPException(
+            status_code=503,
+            detail="Deleting documents is disabled (ADMIN_PASSWORD is unset).",
+        )
+    if not is_admin(x_admin_token):
+        raise HTTPException(status_code=401, detail="Invalid or missing admin token.")
+
+
+@app.delete(
+    "/documents/{source:path}",
+    response_model=DeleteDocumentResponse,
+    dependencies=[Depends(require_admin)],
+)
 def delete_document_endpoint(source: str) -> DeleteDocumentResponse:
     """Remove one document (all of its chunks) from the knowledge base."""
     source = source.strip()

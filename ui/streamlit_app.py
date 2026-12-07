@@ -13,6 +13,7 @@ import streamlit as st
 sys.path.insert(0, str(Path(__file__).resolve().parent.parent))
 
 from app.agent.graph import run_agent  # noqa: E402
+from app.auth import admin_configured, is_admin  # noqa: E402
 from app.config import ConfigError, settings  # noqa: E402
 from app.logging_config import configure_logging  # noqa: E402
 from app.rag.ingest import IngestionError, ingest_pdf, ingest_url  # noqa: E402
@@ -93,6 +94,12 @@ def _sidebar() -> None:
                     st.error(str(exc))
                 else:
                     st.success(f"Added {result.chunks} chunks from {result.title}.")
+                    if result.skipped_pages:
+                        st.warning(
+                            f"{result.skipped_pages} page(s) had no text layer "
+                            "(likely scanned images) and were skipped. OCR the PDF "
+                            "to include them."
+                        )
 
         st.divider()
 
@@ -126,6 +133,27 @@ def _chat_controls() -> None:
         st.rerun()
 
 
+def _admin_unlock() -> bool:
+    """Show the admin unlock control; return True once this session is unlocked.
+
+    The knowledge base is shared by every visitor, so deleting is gated behind
+    ADMIN_PASSWORD and is unavailable entirely when that secret is unset.
+    """
+    if not admin_configured():
+        return False
+    if st.session_state.get("admin_unlocked"):
+        return True
+    with st.expander("🔒 Admin: unlock delete"):
+        password = st.text_input("Admin password", type="password", key="admin_pw")
+        if st.button("Unlock", key="admin_unlock_btn"):
+            if is_admin(password):
+                st.session_state.admin_unlocked = True
+                st.rerun()
+            logger.warning("Failed admin unlock attempt")
+            st.error("Wrong password.")
+    return False
+
+
 def _knowledge_base() -> None:
     """List the documents held in Qdrant and let the user delete any of them."""
     st.divider()
@@ -143,11 +171,14 @@ def _knowledge_base() -> None:
         st.caption("No documents ingested yet.")
         return
 
+    can_delete = _admin_unlock()
     for doc in docs:
         row, action = st.columns([0.82, 0.18])
         row.markdown(f"📄 {doc.title}")
         row.caption(f"{doc.chunk_count} chunks")
-        if action.button("🗑", key=f"del_{doc.source}", help=f"Delete {doc.title}"):
+        if can_delete and action.button(
+            "🗑", key=f"del_{doc.source}", help=f"Delete {doc.title}"
+        ):
             with st.spinner(f"Removing {doc.title}…"):
                 try:
                     delete_by_source(doc.source)

@@ -31,7 +31,7 @@ from langgraph.prebuilt import ToolNode, tools_condition
 
 from app.agent.tools import TOOLS, SourceRef
 from app.config import settings
-from app.llm import build_chat_model
+from app.llm import build_chat_model, describe_llm_failure
 
 logger = logging.getLogger(__name__)
 
@@ -237,9 +237,7 @@ def run_agent(question: str, thread_id: str = "default") -> AgentResult:
         )
     except Exception as exc:
         logger.error("Agent run failed: %s", exc)
-        raise RuntimeError(
-            "The agent is currently unavailable. Please try again shortly."
-        ) from exc
+        raise RuntimeError(describe_llm_failure(exc, "The agent")) from exc
 
     messages = state["messages"]
     final = messages[-1].content if messages else ""

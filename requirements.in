@@ -7,7 +7,6 @@ pydantic
 
 # --- RAG / orchestration ---
 langchain
-langchain-community
 langchain-text-splitters
 langchain-groq
 
@@ -24,6 +23,7 @@ qdrant-client
 # --- Document parsing ---
 pymupdf
 beautifulsoup4
+requests
 
 # --- UI / API ---
 streamlit

@@ -8,18 +8,19 @@ into Qdrant with metadata used later for retrieval and citations.
 from __future__ import annotations
 
 import logging
-import os
+import re
 import uuid
 from dataclasses import dataclass
 from urllib.parse import urlparse
 
 import fitz  # PyMuPDF
-from langchain_community.document_loaders import WebBaseLoader
+from bs4 import BeautifulSoup
 from langchain_text_splitters import RecursiveCharacterTextSplitter
 from qdrant_client.http import models as qmodels
 
 from app.config import settings
 from app.rag.embeddings import embed_texts
+from app.rag.safe_fetch import FetchError, UnsafeURLError, fetch_public_page
 from app.rag.sparse import encode_document
 from app.rag.vectorstore import (
     delete_by_source,
@@ -30,10 +31,21 @@ from app.rag.vectorstore import (
 
 logger = logging.getLogger(__name__)
 
-# WebBaseLoader emits a warning if no User-Agent is set; provide a polite default.
-os.environ.setdefault("USER_AGENT", "Lumina/0.1 (+https://github.com) research-agent")
-
 _PDF_MAGIC = b"%PDF-"
+# Elements whose text is never part of the readable page: code, styling, and
+# site chrome (menus, headers, footers, sidebars, forms) repeated on every page.
+_NON_CONTENT_TAGS = (
+    "script", "style", "noscript", "template", "svg", "head",
+    "nav", "header", "footer", "aside", "form",
+)
+# Elements that start a new line in a rendered page. Text inside inline elements
+# (links, <b>, footnote markers) must stay on its sentence's line, or the
+# splitter sees "( / RAG / )" fragments instead of prose.
+_BLOCK_TAGS = (
+    "p", "div", "section", "article", "main", "li", "ul", "ol", "dl", "dt", "dd",
+    "h1", "h2", "h3", "h4", "h5", "h6", "pre", "blockquote", "table", "tr",
+    "figcaption", "caption",
+)
 
 
 class IngestionError(ValueError):
@@ -48,6 +60,8 @@ class IngestResult:
     source_type: str  # "pdf" | "url"
     title: str
     chunks: int
+    # PDF pages with no text layer (typically scanned images) that were skipped.
+    skipped_pages: int = 0
 
 
 def _splitter() -> RecursiveCharacterTextSplitter:
@@ -79,20 +93,45 @@ def _validate_url(url: str) -> str:
     return parsed.geturl()
 
 
-def _extract_pdf_pages(data: bytes) -> list[tuple[int, str]]:
-    """Return (page_number, text) for each non-empty page (1-indexed)."""
+def _extract_pdf_pages(data: bytes) -> tuple[list[tuple[int, str]], int]:
+    """Return (page_number, text) for each page with text, plus the empty-page count."""
     pages: list[tuple[int, str]] = []
+    empty = 0
     try:
         with fitz.open(stream=data, filetype="pdf") as doc:
             for i, page in enumerate(doc, start=1):
                 text = page.get_text("text").strip()
                 if text:
                     pages.append((i, text))
+                else:
+                    empty += 1
     except Exception as exc:  # PyMuPDF raises various low-level errors
         raise IngestionError(f"Failed to parse PDF: {exc}") from exc
     if not pages:
-        raise IngestionError("No extractable text found (is the PDF scanned/empty?).")
-    return pages
+        raise IngestionError(
+            "No extractable text found: the PDF looks scanned (images only) or empty. "
+            "Run it through OCR first so it has a text layer."
+        )
+    return pages, empty
+
+
+def _html_to_text(body: bytes, charset: str | None) -> tuple[str, str | None]:
+    """Return (readable text, <title>) from an HTML document."""
+    soup = BeautifulSoup(body, "html.parser", from_encoding=charset)
+    title = soup.title.get_text(strip=True) if soup.title else None
+    for tag in soup(_NON_CONTENT_TAGS):
+        tag.decompose()
+    for br in soup("br"):
+        br.replace_with("\n")
+    for block in soup(_BLOCK_TAGS):
+        block.insert_before("\n")
+        block.insert_after("\n")
+    lines = (
+        re.sub(r"[ \t\xa0]+", " ", line).strip() for line in soup.get_text().splitlines()
+    )
+    # Collapse the runs of blank lines left behind by layout markup.
+    text = re.sub(r"\n{3,}", "\n\n", "\n".join(lines)).strip()
+    return text, title or None
 
 
 def _upsert(
@@ -150,7 +189,13 @@ def _upsert(
 def ingest_pdf(data: bytes, filename: str) -> IngestResult:
     """Ingest a PDF (raw bytes) and return an ingestion summary."""
     _validate_pdf(data, filename)
-    pages = _extract_pdf_pages(data)
+    pages, skipped = _extract_pdf_pages(data)
+    if skipped:
+        logger.warning(
+            "'%s': %d page(s) had no text layer (scanned?) and were skipped",
+            filename,
+            skipped,
+        )
     splitter = _splitter()
 
     texts: list[str] = []
@@ -170,22 +215,34 @@ def ingest_pdf(data: bytes, filename: str) -> IngestResult:
         title=filename,
         pages=page_nums,
     )
-    return IngestResult(source=filename, source_type="pdf", title=filename, chunks=count)
+    return IngestResult(
+        source=filename,
+        source_type="pdf",
+        title=filename,
+        chunks=count,
+        skipped_pages=skipped,
+    )
 
 
 def ingest_url(url: str) -> IngestResult:
-    """Ingest the readable text of a web page and return a summary."""
+    """Ingest the readable text of a public web page and return a summary."""
     clean_url = _validate_url(url)
     try:
-        docs = WebBaseLoader(clean_url).load()
-    except Exception as exc:
+        page = fetch_public_page(clean_url)
+    except UnsafeURLError as exc:
+        raise IngestionError(str(exc)) from exc
+    except FetchError as exc:
         raise IngestionError(f"Failed to fetch '{clean_url}': {exc}") from exc
 
-    full_text = "\n\n".join(d.page_content for d in docs if d.page_content).strip()
+    if page.content_type.startswith("text/plain"):
+        full_text = page.body.decode(page.charset or "utf-8", errors="replace").strip()
+        title = clean_url
+    else:
+        full_text, html_title = _html_to_text(page.body, page.charset)
+        title = html_title or clean_url
     if not full_text:
         raise IngestionError(f"No readable text found at '{clean_url}'.")
 
-    title = (docs[0].metadata.get("title") or clean_url) if docs else clean_url
     chunks = _splitter().split_text(full_text)
     if not chunks:
         raise IngestionError(f"'{clean_url}' produced no chunks after splitting.")

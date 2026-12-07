@@ -55,6 +55,10 @@ class Settings:
     n8n_webhook_token: str | None = field(
         default_factory=lambda: _get("N8N_WEBHOOK_TOKEN")
     )
+    # Unlocks destructive actions (deleting documents). Unset = deletion is
+    # disabled everywhere: the knowledge base is shared by every visitor of the
+    # public demo, so the safe default is that nobody can wipe it.
+    admin_password: str | None = field(default_factory=lambda: _get("ADMIN_PASSWORD"))
 
     # --- Tunables (safe defaults) ---
     qdrant_collection: str = field(
@@ -141,6 +145,7 @@ class Settings:
                 "tavily_api_key": "TAVILY_API_KEY",
                 "huggingface_token": "HUGGINGFACE_TOKEN",
                 "n8n_webhook_token": "N8N_WEBHOOK_TOKEN",
+                "admin_password": "ADMIN_PASSWORD",
             }
             pretty = ", ".join(env_names.get(n, n) for n in missing)
             raise ConfigError(
