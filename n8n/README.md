@@ -52,8 +52,9 @@ token-protected `POST /webhooks/ingest` (JSON `{"url": "..."}`) for ingesting
 2. Open each node marked `REPLACE_WITH_...` and select your real credential /
    Drive folder. (The IDs in the JSON are placeholders.)
 3. Set the environment variables above.
-4. Use **Execute Workflow** to test once, then toggle **Active** to enable the
-   trigger/schedule.
+4. Use **Execute Workflow** to test once, then **Publish** the workflow to enable
+   its trigger/schedule. (n8n 2.0 replaced the old **Active** toggle with
+   Publish/Unpublish; an unpublished workflow's trigger never fires.)
 
 ## Ingesting URLs (optional, token-protected)
 

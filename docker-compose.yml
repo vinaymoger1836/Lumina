@@ -21,10 +21,12 @@ services:
       - model-cache:/models   # persist the downloaded embedding model across restarts
 
   n8n:
-    image: n8nio/n8n:latest
+    # Pinned: `latest` moves across major versions (2.0 and 3.0 both had breaking
+    # changes). Bump deliberately after reading n8n's release notes.
+    image: n8nio/n8n:3.5.4
     restart: unless-stopped
     ports:
-      - "5678:5678"       # reach via SSH tunnel: ssh -L 5678:localhost:5678 ec2-user@<ip>
+      - "5678:5678"       # reach via SSH tunnel: ssh -L 5678:localhost:5678 ubuntu@<ip>
     environment:
       - N8N_HOST=${N8N_HOST:-localhost}
       - N8N_PORT=5678
